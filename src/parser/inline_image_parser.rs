@@ -20,6 +20,7 @@ use std::cell::Cell;
 pub(crate) struct EodSearches {
     ascii_hex: EodSearch,
     ascii85: EodSearch,
+    run_length_eod: EodSearch,
 }
 
 /// Positions are counted from the end of the stream.
@@ -135,7 +136,7 @@ fn data_length(input: ParserInput, dict: &Dictionary, searches: &Cell<EodSearche
             b"ASCII85Decode" | b"A85" => ascii85_length(input, searches),
             b"LZWDecode" | b"LZW" => lzw_length(input, decode_parms(0)),
             b"FlateDecode" | b"Fl" => flate_length(input),
-            b"RunLengthDecode" | b"RL" => run_length_decode_length(input),
+            b"RunLengthDecode" | b"RL" => run_length_decode_length(input, searches),
             b"DCTDecode" | b"DCT" => dct_length(input),
             b"CCITTFaxDecode" | b"CCF" => {
                 return Err(Error::Unimplemented(
@@ -370,7 +371,16 @@ fn flate_length(data: &[u8]) -> Result<usize> {
 }
 
 /// RunLengthDecode Filter ISO 32000-1 7.4.5
-fn run_length_decode_length(input: &[u8]) -> Result<usize> {
+fn run_length_decode_length(input: &[u8], searches: &Cell<EodSearches>) -> Result<usize> {
+    let mut all = searches.get();
+    let has_eod = marker_length(input, &mut all.run_length_eod, 128, |_| Some(0)).is_some();
+    searches.set(all);
+    if !has_eod {
+        return Err(Error::InvalidInlineImage(String::from(
+            "Run length decode inline image data could not be resolved",
+        )));
+    }
+
     let mut i = 0usize;
     loop {
         let length = *input.get(i).ok_or_else(|| {
@@ -728,7 +738,7 @@ EI";
     #[test]
     fn inline_images_without_end_of_data_marker_decode_in_linear_time() {
         // Searching the rest of the stream for each image would take minutes here.
-        for filter in ["AHx", "A85"] {
+        for filter in ["AHx", "A85", "RL"] {
             for tail in ["", "0>", "0~>", "~"] {
                 let image = format!("BI /F /{filter} ID 0\nEI\n");
                 let mut input = image.repeat(100_000).into_bytes();
